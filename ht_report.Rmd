@@ -1,6 +1,5 @@
 ---
 title: "Hormone Therapy DSS for Breast Cancer"
-author: "Benjamin Pepper"
 date: "June 16, 2020"
 output: pdf_document
 ---

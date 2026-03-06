@@ -1,11 +1,3 @@
-## Interactive Demonstration of the DSS Shiny App at [bhpepper.shinyapps.io/htDSS](https://bhpepper.shinyapps.io/htDSS/)
-
-Benjamin H Pepper
-
-BHPepper@gmail.com
-
-[linkedin.com/in/BHPepper](https://www.linkedin.com/in/bhpepper/)
-
 # Hormone Therapy DSS for Breast Cancer
 
 The purpose of this project is to aid physicians in deciding whether or not to recommend hormone therapy to breast cancer patients by providing a decision support system. This DSS allows physicians to input 16 clinical values and a genomic score and outputs the probability that a patient received hormone therapy treatment based upon an integrated multi-stage model trained and tested on the BRCA Metabric genomic data set from cBioPortal for Cancer Genomics.
@@ -74,7 +66,7 @@ clin_reduced$GENOMIC_SCORE = lasso_score(mod_integrated$mod1, express, response 
 clin_reduced <- clin_reduced %>% select(GENOMIC_SCORE, everything())
 ```
 
-## Running the DSS Shiny App seen at [bhpepper.shinyapps.io/htDSS](https://bhpepper.shinyapps.io/htDSS/) locally:
+## Running the DSS Shiny App locally:
 
 To run the DSS locally, open "ht_dss.R" in RStudio and click the green arrow and text "Run App" in the top right corner. Be sure to have the .RDS files in the same folder that were saved with the below code:
 
@@ -85,7 +77,7 @@ saveRDS(res_integrated$Y, 'integrated_labels.RDS')
 saveRDS(clin_reduced, 'integrated_dat.RDS')
 ```
 
-![alt text](https://github.com/BenjaminHPepper/HormoneTherapy-DSS-BreastCancer/blob/master/DSS-Screenshots/0.png "DSS Screenshot")
+![DSS Screenshot](DSS-Screenshots/0.png)
 
 ## Performance:
 

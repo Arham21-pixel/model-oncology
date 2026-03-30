@@ -70,6 +70,12 @@ clin_reduced <- clin_reduced %>% select(GENOMIC_SCORE, everything())
 
 To run the DSS locally, open "ht_dss.R" in RStudio and click the green arrow and text "Run App" in the top right corner. Be sure to have the .RDS files in the same folder that were saved with the below code:
 
+You can also run the app from terminal:
+
+```r
+Rscript -e "library(shiny); runApp('ht_dss.R', host='127.0.0.1', port=8080, launch.browser=TRUE)"
+```
+
 ```{r}
 saveRDS(mod_integrated, 'integrated_mod.RDS')
 saveRDS(res_integrated$Scores, 'integrated_scores.RDS')
@@ -78,6 +84,24 @@ saveRDS(clin_reduced, 'integrated_dat.RDS')
 ```
 
 ![DSS Screenshot](DSS-Screenshots/0.png)
+
+## Model Comparison (Current Behavior)
+
+The Model Comparison tab now supports interactive, run-aware comparison:
+
+- Select one or more models in "Models to Compare".
+- Click "Run Prediction" on Patient Input to compute current-input probabilities.
+- The Metrics Comparison table displays both:
+    - validation-set metrics: Accuracy, Precision, Recall, F1, ROC_AUC
+    - current patient output: Current_Prediction_Percent
+- "Clear Comparison" removes current selection so you can re-select models and compare again from a clean state.
+- The bar chart updates for selected models and includes current prediction probability after each run.
+- ROC curves remain validation-set ROC traces (correct for model discrimination), and the legend includes current prediction percentages after a run.
+
+### Important interpretation note
+
+Accuracy/Precision/Recall/F1/ROC_AUC are dataset-level validation metrics and do not change with one patient's inputs.
+Current_Prediction_Percent is patient-specific and updates every time you run prediction with different input values.
 
 ## Performance:
 

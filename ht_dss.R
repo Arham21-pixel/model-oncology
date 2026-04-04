@@ -231,8 +231,15 @@ ui <- dashboardPage(
                 )
               ),
               fluidRow(
+                box(title = "Clinical Recommendation", width = 12, status = "success", solidHeader = TRUE,
+                    p(em("After each Run Prediction, models are ranked for this patient context using local neighborhood metrics and confidence.")),
+                    h4(textOutput("recommend_text")),
+                    DTOutput("recommend_table")
+                )
+              ),
+              fluidRow(
                 box(title = "Metrics Comparison Table", width = 12, status = "info", solidHeader = TRUE,
-                    p(em("Accuracy/Precision/Recall/F1/ROC_AUC are validation-set metrics. Current_Prediction_Percent updates with each Run Prediction for the current patient input.")),
+                    p(em("Before Run Prediction: validation-set metrics. After Run Prediction: local patient-context metrics computed from similar cases. Current_Prediction_Percent always reflects current input.")),
                     DTOutput("eval_table")
                 )
               ),
@@ -333,9 +340,91 @@ server <- function(input, output, session) {
     )
   })
 
-  selected_compare_models <- reactive({
+  local_model_eval <- eventReactive(input$run_pred, {
+    req(models_list, test_data)
+    req(!is.null(test_data$test_x), !is.null(test_data$test_y))
+
+    test_x <- test_data$test_x
+    test_y <- test_data$test_y
+    current_x <- current_processed_input()
+
+    common_cols <- intersect(colnames(test_x), colnames(current_x))
+    req(length(common_cols) > 0)
+
+    tx_common <- test_x[, common_cols, drop = FALSE]
+    cx_common <- current_x[, common_cols, drop = FALSE]
+
+    mu <- suppressWarnings(colMeans(tx_common, na.rm = TRUE))
+    sdv <- suppressWarnings(apply(tx_common, 2, sd, na.rm = TRUE))
+    sdv[!is.finite(sdv) | sdv == 0] <- 1
+
+    tx_scaled <- sweep(sweep(as.matrix(tx_common), 2, mu, "-"), 2, sdv, "/")
+    cx_scaled <- sweep(sweep(as.matrix(cx_common), 2, mu, "-"), 2, sdv, "/")
+
+    dists <- apply(tx_scaled, 1, function(r) {
+      sqrt(sum((r - cx_scaled[1, ])^2, na.rm = TRUE))
+    })
+
+    n_total <- nrow(test_x)
+    k_local <- max(30, floor(0.20 * n_total))
+    k_local <- min(k_local, n_total)
+    local_idx <- order(dists)[seq_len(k_local)]
+
+    x_local <- test_x[local_idx, , drop = FALSE]
+    y_local <- droplevels(test_y[local_idx])
+
+    eval_rows <- list()
+    roc_objs <- list()
+
+    for (model_name in names(models_list)) {
+      mod <- models_list[[model_name]]
+      pred_prob <- predict(mod, newdata = x_local, type = "prob")[["Yes"]]
+      pred_class <- factor(ifelse(pred_prob >= 0.5, "Yes", "No"), levels = c("No", "Yes"))
+
+      cm <- confusionMatrix(pred_class, y_local, positive = "Yes")
+
+      auc_val <- NA_real_
+      roc_curve <- NULL
+      if (length(unique(y_local)) == 2) {
+        roc_curve <- roc(response = y_local, predictor = pred_prob, levels = c("No", "Yes"), direction = "<", quiet = TRUE)
+        auc_val <- as.numeric(auc(roc_curve))
+      }
+
+      eval_rows[[model_name]] <- data.frame(
+        Model = model_name,
+        Accuracy = as.numeric(cm$overall["Accuracy"]),
+        Precision = as.numeric(cm$byClass["Precision"]),
+        Recall = as.numeric(cm$byClass["Recall"]),
+        F1 = as.numeric(cm$byClass["F1"]),
+        ROC_AUC = auc_val,
+        Neighborhood_N = k_local,
+        stringsAsFactors = FALSE
+      )
+
+      roc_objs[[model_name]] <- roc_curve
+    }
+
+    list(
+      metrics = bind_rows(eval_rows),
+      rocs = roc_objs,
+      neighborhood_n = k_local
+    )
+  })
+
+  display_eval <- reactive({
     req(model_eval())
-    all_models <- model_eval()$metrics$Model
+    if (!is.null(input$run_pred) && input$run_pred > 0) {
+      return(local_model_eval())
+    }
+    base <- model_eval()
+    base$metrics <- base$metrics %>% mutate(Neighborhood_N = NA_integer_)
+    base$neighborhood_n <- NA_integer_
+    base
+  })
+
+  selected_compare_models <- reactive({
+    req(display_eval())
+    all_models <- display_eval()$metrics$Model
     chosen <- input$compare_models
 
     if (is.null(chosen) || length(chosen) == 0) {
@@ -380,13 +469,83 @@ server <- function(input, output, session) {
 
     bind_rows(rows)
   })
+
+  recommendation_table <- reactive({
+    req(display_eval())
+
+    metrics <- display_eval()$metrics
+    if (!is.null(input$run_pred) && input$run_pred > 0) {
+      metrics <- metrics %>% left_join(patient_compare_probs(), by = "Model")
+    } else {
+      metrics <- metrics %>% mutate(Current_Prediction_Percent = NA_real_)
+    }
+
+    metrics <- metrics %>%
+      mutate(
+        Confidence = ifelse(
+          is.na(Current_Prediction_Percent),
+          0,
+          pmax(0, pmin(1, abs(Current_Prediction_Percent / 100 - 0.5) * 2))
+        ),
+        ROC_AUC_Safe = ifelse(is.na(ROC_AUC), 0, ROC_AUC),
+        Score = (0.40 * ROC_AUC_Safe) + (0.30 * F1) + (0.20 * Accuracy) + (0.10 * Confidence)
+      ) %>%
+      arrange(desc(Score)) %>%
+      mutate(Rank = row_number()) %>%
+      select(Rank, Model, Score, Accuracy, Precision, Recall, F1, ROC_AUC, Current_Prediction_Percent, Neighborhood_N)
+
+    metrics
+  })
+
+  output$recommend_text <- renderText({
+    if (is.null(input$run_pred) || input$run_pred == 0) {
+      return("Run Prediction to generate a patient-specific model recommendation.")
+    }
+
+    rec_tbl <- recommendation_table()
+    req(nrow(rec_tbl) > 0)
+
+    best <- rec_tbl[1, , drop = FALSE]
+    auc_label <- ifelse(is.na(best$ROC_AUC), "N/A", sprintf("%.3f", best$ROC_AUC))
+
+    paste0(
+      "Recommended model: ", best$Model,
+      " (Score ", sprintf("%.3f", best$Score),
+      ", Local AUC ", auc_label,
+      ", F1 ", sprintf("%.3f", best$F1), ")"
+    )
+  })
+
+  output$recommend_table <- renderDT({
+    req(recommendation_table())
+    rec_tbl <- recommendation_table() %>% filter(Model %in% selected_compare_models())
+
+    if (nrow(rec_tbl) == 0) {
+      return(datatable(
+        data.frame(Message = "No models selected. Choose model(s) above to view recommendations."),
+        options = list(dom = 't', paging = FALSE),
+        rownames = FALSE
+      ))
+    }
+
+    datatable(rec_tbl,
+              options = list(dom = 'tip', pageLength = 10),
+              rownames = FALSE) %>%
+      formatRound(columns = c("Score", "Accuracy", "Precision", "Recall", "F1", "ROC_AUC"), digits = 4) %>%
+      formatRound(columns = c("Current_Prediction_Percent"), digits = 2) %>%
+      formatStyle(
+        "Rank",
+        target = "row",
+        backgroundColor = styleEqual(c(1), c("#e8f7ec"))
+      )
+  })
   
   # Animated Probability Gauge
   output$prob_gauge <- renderPlotly({
     prob_val <- if (is.null(input$run_pred) || input$run_pred == 0) { 0 } else { pred_prob() * 100 }
     
     plot_ly(
-      value = prob_val,
+w      value = prob_val,
       title = list(text = "Recommendation Probability (%)", font = list(size = 20), x = 0.5),
       type = "indicator",
       mode = "gauge+number",
@@ -418,8 +577,8 @@ server <- function(input, output, session) {
   
   # Render Evaluation Table with DT downloadable buttons
   output$eval_table <- renderDT({
-    req(model_eval())
-    metrics <- model_eval()$metrics %>% filter(Model %in% selected_compare_models())
+    req(display_eval())
+    metrics <- display_eval()$metrics %>% filter(Model %in% selected_compare_models())
 
     if (!is.null(input$run_pred) && input$run_pred > 0) {
       metrics <- metrics %>%
@@ -453,6 +612,7 @@ server <- function(input, output, session) {
               rownames = FALSE) %>%
       formatRound(columns = c("Accuracy", "Precision", "Recall", "F1", "ROC_AUC"), digits = 4) %>%
       formatRound(columns = c("Current_Prediction_Percent"), digits = 2) %>%
+      formatRound(columns = c("Neighborhood_N"), digits = 0) %>%
       formatStyle(
         "Selected",
         target = "row",
@@ -462,8 +622,8 @@ server <- function(input, output, session) {
   
   # Interactive Bar Chart of Performance Metrics
   output$metrics_bar <- renderPlotly({
-    req(model_eval())
-    metrics <- model_eval()$metrics %>% filter(Model %in% selected_compare_models())
+    req(display_eval())
+    metrics <- display_eval()$metrics %>% filter(Model %in% selected_compare_models())
 
     if (nrow(metrics) == 0) {
       return(plot_ly() %>% layout(title = "No models selected for comparison"))
@@ -502,8 +662,8 @@ server <- function(input, output, session) {
   
   # Recompute ROC curves from active models/test set and update with selected model
   output$roc_curve_out <- renderPlotly({
-    req(model_eval())
-    rocs <- model_eval()$rocs
+    req(display_eval())
+    rocs <- display_eval()$rocs
     compare_models <- selected_compare_models()
     pred_tbl <- if (!is.null(input$run_pred) && input$run_pred > 0) patient_compare_probs() else NULL
 
@@ -515,6 +675,10 @@ server <- function(input, output, session) {
     
     for (model_name in compare_models) {
       roc_obj <- rocs[[model_name]]
+      if (is.null(roc_obj)) {
+        next
+      }
+
       auc_val <- as.numeric(auc(roc_obj))
       is_selected <- !is.null(input$selected_model) && input$selected_model == model_name
       pred_txt <- ""

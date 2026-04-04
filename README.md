@@ -83,8 +83,6 @@ saveRDS(res_integrated$Y, 'integrated_labels.RDS')
 saveRDS(clin_reduced, 'integrated_dat.RDS')
 ```
 
-![DSS Screenshot](DSS-Screenshots/0.png)
-
 ## Model Comparison (Current Behavior)
 
 The Model Comparison tab now supports interactive, run-aware comparison:
@@ -100,8 +98,10 @@ The Model Comparison tab now supports interactive, run-aware comparison:
 
 ### Important interpretation note
 
-Accuracy/Precision/Recall/F1/ROC_AUC are dataset-level validation metrics and do not change with one patient's inputs.
+Before you click Run Prediction, Accuracy/Precision/Recall/F1/ROC_AUC are dataset-level validation metrics.
+After Run Prediction, these metrics update to patient-context local metrics computed from the most similar cases in the test set for each model.
 Current_Prediction_Percent is patient-specific and updates every time you run prediction with different input values.
+The app also ranks models and displays a recommended model to support doctor decision-making.
 
 ## Performance:
 
